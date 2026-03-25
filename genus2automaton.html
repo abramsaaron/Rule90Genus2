@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>L-Shape Cellular Automaton</title>
+<style>
+  body {
+    font-family: Arial, sans-serif;
+    background: #f5f5f5;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 20px;
+    gap: 20px;
+  }
+  .panel {
+    background: white;
+    padding: 20px;
+    border-radius: 16px;
+    box-shadow: 0 4px 10px rgba(0,0,0,0.1);
+    width: 460px;
+  }
+  canvas {
+    background: white;
+    border-radius: 0;
+    box-shadow: 0 4px 10px rgba(0,0,0,0.1);
+    cursor: pointer;
+  }
+  button { cursor: pointer; }
+</style>
+</head>
+<body>
+
+<h2>L-Shape Cellular Automaton</h2>
+
+<div class="panel">
+  <div>
+    <label>Width w: <span id="widthLabel">10</span></label><br>
+    <input type="range" id="widthSlider" min="3" max="30" value="10" />
+  </div>
+
+  <div style="margin-top:10px;">
+    <label>Leg x: <span id="legLabel">3</span></label><br>
+    <input type="range" id="legSlider" min="1" max="9" value="3" />
+  </div>
+
+  <div id="shapeInfo" style="margin-top:10px;color:#0066cc;"></div>
+
+  <div style="margin-top:15px; display:flex; gap:15px;">
+    <div>
+      Color 0: <input type="color" id="color0" value="#00ffff" />
+    </div>
+    <div>
+      Color 1: <input type="color" id="color1" value="#ff7f00" />
+    </div>
+  </div>
+
+  <div style="margin-top:15px; display:flex; flex-direction:column; gap:8px;">
+    <button id="resetBtn">Reset (R)</button>
+    <button id="saveBtn">Save as PNG (S)</button>
+    <button id="exportRowBtn">Export Bottom Row (E)</button>
+    <button id="animateBtn">Animate Build (A)</button>
+    <span style="font-size:12px;color:#666;">Click top row to toggle cells</span>
+    <span style="font-size:12px;color:#666;">Keyboard: R reset · S save · E export · A animate</span>
+  </div>
+</div>
+
+<canvas id="canvas"></canvas>
+
+<script>
+const CELL_SIZE = 12;
+const MAX_ROWS = 4096;
+
+let width = 10;
+let leg = 3;
+let baseRowInt = 0;
+let rows = [];
+let periodStartRow = null;
+let periodRepeatRow = null;
+let leftClosureRow = null;
+let animationInterval = null;
+
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+
+function maskForWidth(w) {
+  return (1 << w) - 1;
+}
+
+function nextRowIntForWidth(x, w) {
+  const m = maskForWidth(w);
+  const right = ((x >>> 1) | ((x & 1) << (w - 1))) & m;
+  return (x ^ right) & m;
+}
+
+function intToRowArray(x, w) {
+  const arr = [];
+  for (let i = 0; i < w; i++) arr.push((x >> i) & 1);
+  return arr;
+}
+
+function rowArrayToInt(arr) {
+  let x = 0;
+  for (let i = 0; i < arr.length; i++) {
+    if (arr[i]) x |= (1 << i);
+  }
+  return x;
+}
+
+function updateInfo() {
+  const info = document.getElementById("shapeInfo");
+  if (periodStartRow === null) {
+    info.textContent = "No full-row period found within row limit.";
+    return;
+  }
+
+  const closureText =
+    leftClosureRow === null
+      ? "left part did not close within row limit"
+      : `left part closes at row ${leftClosureRow}`;
+
+  info.textContent =
+    `Full-row repeat at row ${periodRepeatRow}; period start r = ${periodStartRow}; ${closureText}.`;
+}
+
+function recomputeLShape(startInt) {
+  rows = [];
+  periodStartRow = null;
+  periodRepeatRow = null;
+  leftClosureRow = null;
+
+  const x = Math.max(1, Math.min(leg, width - 1));
+  const leftWidth = width - x;
+
+  const seenRows = new Map();
+  let current = startInt & maskForWidth(width);
+  let step = 0;
+  let repeatFound = false;
+
+  while (step < MAX_ROWS && rows.length < MAX_ROWS) {
+    const fullRow = intToRowArray(current, width);
+
+    if (seenRows.has(current)) {
+      periodStartRow = seenRows.get(current);
+      periodRepeatRow = step;
+      // The row that closes the full-width period begins the vertical leg:
+      // only draw the left w-x cells from this point onward.
+      rows.push(fullRow.slice(0, leftWidth));
+      repeatFound = true;
+      break;
+    }
+
+    seenRows.set(current, step);
+    rows.push(fullRow);
+    current = nextRowIntForWidth(current, width);
+    step++;
+  }
+
+  if (repeatFound && leftWidth > 0) {
+    let leftCurrent = current & maskForWidth(leftWidth);
+    const leftTarget = rowArrayToInt(rows[periodStartRow].slice(0, leftWidth));
+
+    let phase2Steps = 0;
+    while (phase2Steps < MAX_ROWS && rows.length < MAX_ROWS) {
+      leftCurrent = nextRowIntForWidth(leftCurrent, leftWidth);
+      rows.push(intToRowArray(leftCurrent, leftWidth));
+      phase2Steps++;
+      if (leftCurrent === leftTarget) {
+        leftClosureRow = rows.length - 1;
+        break;
+      }
+    }
+  }
+
+  updateInfo();
+}
+
+function draw(highlightRow = null) {
+  const height = rows.length;
+  canvas.width = width * CELL_SIZE;
+  canvas.height = Math.max(1, height * CELL_SIZE);
+
+  const color0 = document.getElementById("color0").value;
+  const color1 = document.getElementById("color1").value;
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  for (let r = 0; r < height; r++) {
+    const row = rows[r];
+    for (let c = 0; c < row.length; c++) {
+      ctx.fillStyle = row[c] ? color1 : color0;
+      const drawY = r * CELL_SIZE;
+      ctx.fillRect(c * CELL_SIZE, drawY, CELL_SIZE, CELL_SIZE);
+
+      const important =
+        r === highlightRow ||
+        r === periodStartRow ||
+        r === periodRepeatRow ||
+        r === leftClosureRow;
+
+      if (important) {
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = "red";
+      } else {
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = "gray";
+      }
+
+      ctx.strokeRect(c * CELL_SIZE, drawY, CELL_SIZE, CELL_SIZE);
+    }
+  }
+}
+
+canvas.addEventListener("click", (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const x = e.clientX - rect.left;
+  const y = e.clientY - rect.top;
+
+  const col = Math.floor(x / CELL_SIZE);
+  const clickedRowFromTop = Math.floor(y / CELL_SIZE);
+  const logicalRow = clickedRowFromTop;
+
+  if (logicalRow === 0 && col >= 0 && col < width) {
+    baseRowInt ^= (1 << col);
+    recomputeLShape(baseRowInt);
+    draw();
+  }
+});
+
+function updateLegBounds() {
+  const legSlider = document.getElementById("legSlider");
+  legSlider.max = String(width - 1);
+  if (leg >= width) leg = width - 1;
+  if (leg < 1) leg = 1;
+  legSlider.value = String(leg);
+  document.getElementById("legLabel").textContent = String(leg);
+}
+
+document.getElementById("widthSlider").addEventListener("input", (e) => {
+  width = parseInt(e.target.value, 10);
+  document.getElementById("widthLabel").textContent = String(width);
+  baseRowInt = 0;
+  updateLegBounds();
+  recomputeLShape(baseRowInt);
+  draw();
+});
+
+document.getElementById("legSlider").addEventListener("input", (e) => {
+  leg = parseInt(e.target.value, 10);
+  document.getElementById("legLabel").textContent = String(leg);
+  recomputeLShape(baseRowInt);
+  draw();
+});
+
+document.getElementById("resetBtn").addEventListener("click", () => {
+  baseRowInt = 0;
+  recomputeLShape(baseRowInt);
+  draw();
+});
+
+document.getElementById("saveBtn").addEventListener("click", () => {
+  const link = document.createElement("a");
+  link.download = "automaton_l_shape.png";
+  link.href = canvas.toDataURL();
+  link.click();
+});
+
+document.getElementById("exportRowBtn").addEventListener("click", () => {
+  const binary = intToRowArray(baseRowInt, width).join("");
+  alert("Bottom row (binary): " + binary);
+});
+
+document.getElementById("animateBtn").addEventListener("click", () => {
+  if (animationInterval) clearInterval(animationInterval);
+  let current = 0;
+  animationInterval = setInterval(() => {
+    draw(current);
+    current++;
+    if (current >= rows.length) {
+      clearInterval(animationInterval);
+      draw();
+    }
+  }, 80);
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT") return;
+  if (e.key === "r" || e.key === "R") {
+    baseRowInt = 0;
+    recomputeLShape(baseRowInt);
+    draw();
+  }
+  if (e.key === "s" || e.key === "S") document.getElementById("saveBtn").click();
+  if (e.key === "e" || e.key === "E") document.getElementById("exportRowBtn").click();
+  if (e.key === "a" || e.key === "A") document.getElementById("animateBtn").click();
+});
+
+document.getElementById("color0").addEventListener("input", () => draw());
+document.getElementById("color1").addEventListener("input", () => draw());
+
+updateLegBounds();
+recomputeLShape(baseRowInt);
+draw();
+</script>
+
+</body>
+</html>
